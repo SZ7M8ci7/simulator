@@ -68,10 +68,15 @@ class PipelineTest(unittest.TestCase):
         return Downloader(self.session, sleep=self.sleeps.append, clock=lambda: 0, attempts=attempts)
 
     def test_html_200_not_saved_and_next_card_processed(self):
-        client = self.downloader(Response(raw=b'<html>challenge</html>', content_type='text/html'),
-                                 Response(), attempts=1)
+        html = Response(raw=b'<html>challenge</html>', content_type='text/html')
+        html.url = 'https://twst.wikiru.jp/error?private=not-for-logs'
+        html.history = [object()]
+        client = self.downloader(html, Response(), attempts=1)
         results = acquire([card('bad'), card('good')], self.root, client)
         self.assertEqual([r['status'] for r in results], ['error', 'downloaded'])
+        self.assertIn('HTTP 200, Content-Type=text/html, redirects=1, final=https://twst.wikiru.jp/error', results[0]['error'])
+        self.assertNotIn('private', results[0]['error'])
+        self.assertNotIn('<html>', results[0]['error'])
         self.assertFalse((self.root / 'get' / filename_for(card('bad'))).exists())
         image_info((self.root / 'get' / filename_for(card('good'))).read_bytes())
 
