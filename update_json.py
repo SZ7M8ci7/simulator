@@ -33,37 +33,73 @@ def get_chara_dict(rank, url, masters, implementation_dates=None, namedict=None,
     return outdict
 
 
-def get_history():
-    response = requests.get('https://twst.wikiru.jp/?RecentChanges', timeout=30)
-    response.raise_for_status()
-    html = response.text
+HISTORY_URL = 'https://twst.wikiru.jp/?RecentChanges'
+JST = timezone(timedelta(hours=9))
+HISTORY_DATE = re.compile(
+    r'\s*(\d{4}-\d{2}-\d{2})\s*[（(]\s*[月火水木金土日]\s*[）)]\s*(\d{2}:\d{2}:\d{2})'
+)
+HISTORY_TITLE = re.compile(r'^(?:RecentChanges|最終更新|最近の更新)(?:\s|$|[:：-])', re.I)
 
-    soup = BeautifulSoup(html, 'html.parser')
-    items = soup.select('#body ul.list1.list-indent1 > li')
 
-    results = []
-    jst = timezone(timedelta(hours=9))
-    cutoff = datetime.now(jst) - timedelta(days=2)
-    found_dated_row = False
-    date_pattern = re.compile(r'\s*(\d{4}-\d{2}-\d{2}) \([月火水木金土日]\) (\d{2}:\d{2}:\d{2})')
+def dated_history_items(items, *, date_first=False):
     for item in items:
-        text_content = item.text.strip()
-        match = date_pattern.search(text_content)
-
+        # Do not read a nested list as if its date belonged to the parent.
+        text = ''.join(t for t in item.strings if t.find_parent('li') is item)
+        match = HISTORY_DATE.match(text) if date_first else HISTORY_DATE.search(text)
         if match:
-            date_str = match.group(1)
-            time_str = match.group(2)
-            date_time_obj = datetime.strptime(f"{date_str} {time_str}", "%Y-%m-%d %H:%M:%S")
+            try:
+                date = datetime.fromisoformat('T'.join(match.groups())).replace(tzinfo=JST)
+            except ValueError:
+                continue
+            yield item, date
 
-            found_dated_row = True
-            if date_time_obj.replace(tzinfo=jst) >= cutoff:
-                for link in item.select('a[href]'):
-                    title = link.get_text(strip=True)
-                    if title.startswith(('R/', 'SR/', 'SSR/')) and title.endswith('】'):
-                        results.append([title.split('/', 1)[0], 'https://twst.wikiru.jp/?' + title])
-                        break
-    if not found_dated_row:
-        raise ValueError('RecentChanges contains no recognizable dated entries')
+
+def parse_history(html, now=None):
+    soup = BeautifulSoup(html, 'html.parser')
+    body = soup.select_one('#body')
+    title = soup.title.get_text(' ', strip=True) if soup.title else ''
+    heading = soup.select_one('h1')
+    is_history_page = any(HISTORY_TITLE.match(label) for label in (
+        title, heading.get_text(' ', strip=True) if heading else '',
+    ))
+    primary = body.select('ul.list1.list-indent1 > li') if body else []
+    dated = list(dated_history_items(primary))
+    mode = 'primary'
+    if not dated and is_history_page and body:
+        dated = list(dated_history_items(body.select('ul > li, ol > li'), date_first=True))
+        mode = 'history-title-fallback'
+    now = now or datetime.now(JST)
+    cutoff = now - timedelta(days=2)
+    results = []
+    seen = set()
+    for item, when in dated:
+        if when < cutoff:
+            continue
+        for link in item.select('a[href]'):
+            label = link.get_text(strip=True)
+            if link.find_parent('li') is not item:
+                continue
+            if label.startswith(('R/', 'SR/', 'SSR/')) and label.endswith('】'):
+                if label not in seen:
+                    results.append([label.split('/', 1)[0], 'https://twst.wikiru.jp/?' + label])
+                    seen.add(label)
+                break
+    return results, dict(title=title[:160], body=bool(body), list_rows=len(primary),
+                         dated_rows=len(dated), parser=mode)
+
+
+def get_history():
+    response = requests.get(HISTORY_URL, timeout=30)
+    http = dict(status=response.status_code, url=response.url,
+                content_type=response.headers.get('Content-Type'))
+    if not response.ok:
+        print('RecentChanges response: ' + json.dumps(http, ensure_ascii=False), flush=True)
+        response.raise_for_status()
+
+    results, details = parse_history(response.text)
+    print('RecentChanges response: ' + json.dumps({**http, **details}, ensure_ascii=False), flush=True)
+    if not details['dated_rows']:
+        raise ValueError('RecentChanges contains no recognizable dated entries; catalog unchanged')
     return results
 
 
