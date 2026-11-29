@@ -7,6 +7,7 @@ import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 import requests
 from PIL import Image
@@ -137,7 +138,12 @@ class Downloader:
                     raise ImageFailure('HTTP ' + str(status))
                 content_type = response.headers.get('Content-Type', '').split(';')[0].lower()
                 if content_type.startswith('text/') or content_type in {'application/json', 'application/xhtml+xml'}:
-                    raise ImageFailure('Non-image response: ' + content_type + ' (possible HTML challenge)')
+                    final = urlsplit(getattr(response, 'url', None) or url)
+                    # Avoid retaining signed redirect query strings or response bodies.
+                    final_url = urlunsplit((final.scheme, final.netloc, final.path, '', ''))
+                    redirects = len(getattr(response, 'history', ()))
+                    raise ImageFailure(f'Non-image response: HTTP {status}, Content-Type={content_type}, '
+                                       f'redirects={redirects}, final={final_url}')
                 chunks, length = [], 0
                 for chunk in response.iter_content(65536):
                     length += len(chunk)
