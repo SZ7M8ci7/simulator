@@ -29,3 +29,4 @@
 バルガス:vargas
 サム:sam
 スカリー:scully
+スウィング:swing
